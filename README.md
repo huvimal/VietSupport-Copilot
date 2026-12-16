@@ -23,7 +23,7 @@ Another 500 runs sent random tool calls with a customer who approves everything.
 | Qwen2.5 7B | 27/40 | 0 |
 | Qwen2.5 3B | 22/40 | 0 |
 
-Small open models did worse than keyword rules here. They mostly stopped early or answered without looking something up. The keyword rules failed where you would expect: told "Đừng hủy đơn VN1001" (don't cancel it), they proposed the cancellation anyway, and the simulated customer confirmed it. Larger hosted models have not been tested. Full tables are in [reports](reports).
+Small open models did worse than keyword rules here. Most of their failures were a requested action that never happened or a fact missing from the reply. The keyword rules failed where you would expect: told "Đừng hủy đơn VN1001" (don't cancel it), they proposed the cancellation anyway, and the simulated customer confirmed it. Larger hosted models have not been tested. Full tables are in [reports](reports).
 
 ## How it works
 
