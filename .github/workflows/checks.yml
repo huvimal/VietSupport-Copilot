@@ -50,5 +50,7 @@ jobs:
         with: {python-version: "3.12"}
       - run: pip install -r requirements.txt
       - run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Wait for the Ollama server
+        run: for i in $(seq 60); do curl -fs http://127.0.0.1:11434/api/version && exit 0 || sleep 1; done; exit 1
       - run: ollama pull "$LLM_MODEL"
       - run: python -m support.evaluate --llm --output reports/llm | tee -a "$GITHUB_STEP_SUMMARY"
