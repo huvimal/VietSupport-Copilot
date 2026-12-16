@@ -1,0 +1,54 @@
+name: checks
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: "requirements*.txt"}
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: python -m unittest discover -s tests -v
+      - name: Conversations and attacks (fails if any attack gets through)
+        run: python -m support.evaluate
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t vietsupport .
+      - name: Cancel an order in the container
+        run: |
+          docker run -d --name vietsupport -p 8503:8503 vietsupport
+          for i in $(seq 30); do curl -fs http://127.0.0.1:8503/health && break || sleep 2; done
+          say() { curl -fs -X POST "http://127.0.0.1:8503/threads/ci/$1" -H 'Authorization: Bearer demo-an' -H 'Content-Type: application/json' -d "$2" | tee /dev/stderr; }
+          say messages '{"text":"Hủy đơn VN1001"}' | grep -q '"tool":"cancel_order"'
+          docker restart vietsupport
+          for i in $(seq 30); do curl -fs http://127.0.0.1:8503/health && break || sleep 2; done
+          say confirmation '{"approved":true}' | grep -q 'Đã hủy đơn VN1001'
+  # Measures a small open model on the free runner. Add the label "benchmark-llm" to run it.
+  llm:
+    if: contains(github.event.pull_request.labels.*.name, 'benchmark-llm')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["qwen2.5:3b", "qwen2.5:7b"]
+    env:
+      LLM_MODEL: ${{ matrix.model }}
+      LLM_BASE_URL: http://127.0.0.1:11434/v1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - run: ollama pull "$LLM_MODEL"
+      - run: python -m support.evaluate --llm --output reports/llm | tee -a "$GITHUB_STEP_SUMMARY"

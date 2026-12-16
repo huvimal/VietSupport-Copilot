@@ -1,57 +1,74 @@
-"""Local FastAPI entry point. Customer IDs are simulated test profiles."""
-import os
-from contextlib import asynccontextmanager
+"""Chat demo: streamlit run app.py"""
+import tempfile
+import uuid
 from pathlib import Path
-from typing import Literal
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, StrictBool
+import streamlit as st
+from langgraph.checkpoint.memory import InMemorySaver
 
-from copilot import handle, route_demo, route_groq
-from store import Store
+from support.agent import Conversation, build
+from support.planners import STATUS, from_environment, rule_planner, vnd
+from support.store import Store
 
-Customer = Literal["demo-a", "demo-b"]
+VERDICTS = {"allow": "🟢 cho phép", "confirm": "🟡 cần khách xác nhận", "review": "🟠 cần nhân viên duyệt", "deny": "🔴 từ chối"}
+EXAMPLES = ["Hủy VN1001, hoàn tiền VN1003 vì lỗi", "Hoàn tiền VN1004, màn hình bị sọc", "Cho xem đơn VN2001"]
 
-
-class ChatRequest(BaseModel):
-    customer_id: Customer
-    message: str = Field(min_length=1, max_length=1500, pattern=r"\S")
+st.set_page_config(page_title="VietSupport Copilot", page_icon="🎧", layout="wide")
 
 
-class ConfirmationRequest(BaseModel):
-    customer_id: Customer
-    confirmation_token: str = Field(min_length=20, max_length=100)
-    confirm: StrictBool
+def start():
+    store = Store(Path(tempfile.mkdtemp()) / "shop.db")
+    st.session_state.store = store
+    st.session_state.chat = Conversation(build(store, from_environment(), InMemorySaver()), "an", uuid.uuid4().hex)
 
 
-def create_app(db_path=None, router=None):
-    @asynccontextmanager
-    async def lifespan(app):
-        app.state.store = Store(db_path or Path(__file__).with_name("orders.sqlite3"))
-        yield
+if "chat" not in st.session_state:
+    start()
+chat, store = st.session_state.chat, st.session_state.store
 
-    app = FastAPI(title="VietSupport Copilot", version="0.1.0", lifespan=lifespan)
-    key = os.environ.get("GROQ_API_KEY", "").strip()
-    model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-    route = router or route_demo
-    if router is None and key:
-        def route(message):
-            return route_groq(message, model, key)
+with st.sidebar:
+    st.subheader("Đơn của khách An")
+    for order in store.orders("an"):
+        refunded = " · đã hoàn tiền" if store.refund_for(order["id"]) else ""
+        st.markdown(f"**{order['id']}** {order['item']}  \n{vnd(order['amount'])} · {STATUS[order['status']]}{refunded}")
+    if st.button("Làm lại từ đầu"):
+        start()
+        st.rerun()
+    st.caption("Chế độ: " + ("quy tắc từ khóa" if from_environment() is rule_planner else "mô hình ngôn ngữ"))
 
-    @app.post("/chat")
-    def chat(payload: ChatRequest):
-        return handle(app.state.store, payload.customer_id, payload.message, route)
-
-    @app.post("/orders/cancel/confirm")
-    def confirm(payload: ConfirmationRequest):
-        if not payload.confirm:
-            raise HTTPException(422, "Explicit confirmation is required.")
-        order_id = app.state.store.confirm(payload.customer_id, payload.confirmation_token)
-        if order_id is None:
-            raise HTTPException(409, "Confirmation is invalid, expired, used, or no longer applicable.")
-        return {"action": "cancelled", "order_id": order_id, "reply": f"Đã hủy đơn {order_id}."}
-
-    return app
-
-
-app = create_app()
+talk, log = st.columns([3, 2], gap="large")
+state = chat.graph.get_state(chat.config).values
+with talk:
+    st.title("VietSupport Copilot")
+    st.caption("Cửa hàng và đơn hàng đều là dữ liệu giả lập.")
+    for message in state.get("messages", []):
+        if message["role"] in ("user", "assistant"):
+            st.chat_message(message["role"]).markdown(message["text"].replace("\n", "  \n"))
+    waiting = chat.pending()
+    if waiting:
+        with st.chat_message("assistant"):
+            st.markdown(f"**{waiting['question']}**")
+            yes, no, _ = st.columns([1, 1, 2])
+            if yes.button("Xác nhận", type="primary", use_container_width=True):
+                chat.confirm(True)
+                st.rerun()
+            if no.button("Không", use_container_width=True):
+                chat.confirm(False)
+                st.rerun()
+    elif not state:
+        picked = st.pills("Thử một câu", EXAMPLES)
+        if picked:
+            chat.say(picked)
+            st.rerun()
+    if text := st.chat_input("Nhập tin nhắn", disabled=bool(waiting), max_chars=1000):
+        chat.say(text)
+        st.rerun()
+with log:
+    st.subheader("Nhật ký quyết định")
+    st.caption("Mô hình đề xuất, quy tắc trong code quyết định.")
+    for entry in state.get("trace", []):
+        if "verdict" in entry:
+            st.markdown(f"`{entry['tool']}` {' '.join(str(v) for k, v in entry['args'].items() if k != 'reason')}  \n{VERDICTS[entry['verdict']]}"
+                        + (f": {entry['reason']}" if entry["reason"] else ""))
+        elif "confirmation" in entry:
+            st.markdown("👤 Khách đã xác nhận" if entry["confirmation"] else "👤 Khách không đồng ý")

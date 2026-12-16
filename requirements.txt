@@ -1,2 +1,6 @@
 fastapi>=0.115,<1
+langgraph>=1,<2
+langgraph-checkpoint-sqlite>=3,<4
+pydantic>=2.7,<3
+streamlit>=1.40,<2
 uvicorn>=0.30,<1
